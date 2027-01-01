@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/codex-mcp-server.mjs"
+      ],
+      "cwd": "${PLUGIN_ROOT}/server"
+    },
+    "codex-panel": {
+      "command": "python",
+      "args": [
+        "-I",
+        "${PLUGIN_ROOT}/server/codex_mcp_app.py",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ],
+      "cwd": "${PLUGIN_ROOT}/server"
+    },
+    "codex-subagent": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/launch.mjs"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

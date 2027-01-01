@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Local runtime state & secrets
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.log
+
+# Temporary test artifacts & worktrees
+manager-test-*/
+.trial-test-*/
+codex-trial-*/
+
+# OS files
+.DS_Store
+Thumbs.db

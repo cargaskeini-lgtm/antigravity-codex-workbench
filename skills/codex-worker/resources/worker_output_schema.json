@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "changed_files",
+    "verification",
+    "blockers",
+    "assumptions"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "blocked"],
+      "description": "Execution outcome: completed when all requested edits/checks succeeded, partial when edits were made but verification failed or incomplete, blocked only when a hard technical blocker prevented execution."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise 1-3 sentence summary of concrete actions completed. No disclaimers, no meta-commentary."
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Relative paths of files created, modified, or deleted."
+    },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "passed", "note"],
+        "properties": {
+          "command": { "type": "string" },
+          "passed": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      },
+      "description": "Verification commands run after making edits."
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Concrete technical blockers if status is not completed; empty array otherwise."
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Minimal practical assumptions made for unspecified non-critical details; empty array if none."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "local-codex",
+  "displayName": "Gemini × Codex · 联合工作台",
+  "version": "2.1.0",
+  "description": "Gemini 派单验收与原会话返工，集成 Codex Orchestrator 面板、快捷胶囊和 Codex Subagent 并行隔离评估。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Codex 控制面板",
+    "交给 Codex 执行，你负责独立验收和返工",
+    "在隔离工作区并行评估两种方案，不改当前项目",
+    "检查 Codex 连接和订阅额度"
+  ]
+}
