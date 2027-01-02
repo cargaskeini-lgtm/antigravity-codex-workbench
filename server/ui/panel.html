@@ -1778,6 +1778,25 @@ body {
   color: var(--accent);
 }
 
+
+.panel-col {min-width:0}
+#desk {margin-top:12px;overflow-wrap:anywhere}
+#desk header,.mode-row {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#desk small,.desk-note {color:var(--text-sub);font-size:11px}
+#deskMetrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}
+#deskMetrics div {background:var(--bg-elevated);padding:8px;border-radius:9px;display:grid;gap:2px}
+#deskMetrics strong {font-size:15px;font-variant-numeric:tabular-nums}
+#deskTasks details {border-top:1px solid var(--border);margin-top:10px;padding-top:10px}
+#deskTasks summary {cursor:pointer;font-weight:600}
+#deskTasks summary span {color:var(--accent);padding-right:6px}
+#deskTasks [data-state="failed"] span,#deskTasks [data-state="disputed"] span {color:var(--danger)}
+#deskTasks p {white-space:pre-wrap;margin:6px 0;font-size:12px;user-select:text}
+#deskTasks b {display:block;color:var(--text-sub);font-size:11px;font-weight:500}
+#deskTasks article {border-left:2px solid var(--accent-border);padding-left:10px;margin:12px 0}
+#deskTasks select {max-width:100%;color:inherit;background:var(--bg-elevated);padding:5px;margin:5px 0;border:1px solid var(--border)}
+#deskTasks textarea {width:100%;min-height:84px;background:var(--bg-elevated);font:inherit;color:inherit;border:1px solid var(--border);border-radius:8px;padding:8px}
+#coordMode {background:var(--bg-elevated);color:var(--text-main);font:inherit;border:1px solid var(--border-strong);border-radius:8px;padding:5px 10px}
+@media(max-width:380px){#deskMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
   </style>
 </head>
 <body>
@@ -1831,6 +1850,10 @@ body {
     <div id="workspaceGrid" class="workspace-grid tab-config">
       <!-- 左栏：调度配置 -->
       <section class="panel-col col-config" id="colConfig">
+        <div class="glass-card">
+          <div class="mode-row"><label class="field-label" for="coordMode">协调模式</label><select id="coordMode"></select></div>
+          <div id="coordHint" class="desk-note" style="margin-top:6px"></div>
+        </div>
         <!-- 动态订阅额度卡片（自动适配 Pro 100 单周额度 / Plus 双窗口 / 无限额度） -->
         <div id="quotaCard" class="glass-card quota-card hidden"></div>
 
@@ -2019,6 +2042,12 @@ body {
           </div>
           <div id="recentRunsArea" class="history-list"></div>
         </div>
+        <section class="glass-card" id="desk">
+          <header><h2 class="monitor-title">协调工作台</h2><small>仅当前对话 · 本机台账</small></header>
+          <div id="deskMetrics"></div>
+          <div class="desk-note" id="deskSample"></div>
+          <div id="deskTasks"></div>
+        </section>
       </section>
     </div>
   </div>
@@ -2840,6 +2869,131 @@ container holding the app. Specify either width or maxWidth, and either height o
             ${q.length?`<div class="files-chips">${q.map(ee=>`<span class="file-chip">${ne(ee.path)}</span>`).join("")}</div>`:""}
             <div class="timeline" data-tl-run="${ne(u.run_id)}">${L_(Z.timeline||Z.recent_events||[],u.run_id)}</div>
           `;for(let ee of E.querySelectorAll("[data-copy-sid]"))ee.addEventListener("click",async Oe=>{Oe.stopPropagation();try{await navigator.clipboard.writeText(ee.dataset.copySid||""),_t("\u5DF2\u590D\u5236 Session ID","ok")}catch{_t("Session: "+(ee.dataset.copySid||"").slice(0,12),"ok")}});M_(E),f.appendChild(E)}S.recentRunsArea.appendChild(f)}s>0&&(S.recentRunsArea.scrollTop=s);for(let u of S.recentRunsArea.querySelectorAll(".timeline[data-tl-run]")){let l=c.get(u.dataset.tlRun);typeof l=="number"&&l>0&&(u.scrollTop=l)}}}}function M_(e){for(let r of e.querySelectorAll(".tl-item[data-step-key]"))r.addEventListener("click",i=>{i.stopPropagation();let o=r.dataset.stepKey;o&&(Pn.has(o)?Pn.delete(o):Pn.add(o),r.classList.toggle("expanded",Pn.has(o)))})}
+
+const modes = {
+  auto:["自动","按任务选择执行方式"],quick:["快速","适用于小范围修改"],standard:["标准","按计划执行并验收"],
+  rigorous:["严谨","加强验证与复核"],research:["研究","核对来源与证据"],parallel:["并行","按无冲突范围拆分任务"],
+  expert:["专家","按专业角色协作"],economy:["节省","优先控制 Token 消耗"]
+};
+const modePicker=document.getElementById("coordMode");
+for(const [key,[title]] of Object.entries(modes))modePicker.add(new Option(title,key));
+modePicker.addEventListener("change",()=>Or({mode:modePicker.value}));
+function renderMode(){
+  modePicker.value=R.mode||"auto";
+  document.getElementById("coordHint").textContent=(modes[modePicker.value]?.[1]||"")+" · 下次派单生效";
+}
+const taskStates={approved:"已验收",running:"执行中",rejected:"未通过",disputed:"证据有争议",reviewing:"盲审中",waiting:"等待依赖",quota_limited:"额度不足",budget_limited:"达到预算",superseded:"上游变更待复核",awaiting_review:"待验收",paused:"已暂停",failed:"失败",escalated:"待人工处理"};
+function deskNode(parent,tag,text){
+  const node=document.createElement(tag);
+  if(text!=null) node.textContent=String(text);
+  parent.append(node);
+  return node;
+}
+function deskRow(parent,name,value){
+  if(Array.isArray(value)) value=value.join("\n");
+  if(!value)return;
+  const row=deskNode(parent,"p");
+  deskNode(row,"b",name);
+  row.append(document.createTextNode(String(value)));
+}
+function deskRound(parent,r,n,previous){
+  const box=deskNode(parent,"article"),snap=r.snapshot;
+  const verdict=({APPROVE:"通过",REVISE:"返工",REJECT:"拒绝"})[r.verdict]||r.verdict||r.status||"尚无结论";
+  deskNode(box,"strong","第 "+n+" 轮 · "+verdict);
+  deskRow(box,"执行编号",r.job_id);
+  deskRow(box,"时间", [r.started,r.finished].filter(Boolean).join(" → "));
+  deskRow(box,"执行摘要",r.summary);
+  deskRow(box,"验收证据",r.evidence);
+  deskRow(box,"反馈",r.feedback);
+  deskRow(box,"续作反馈",r.continuation);
+  deskRow(box,"问题",r.problem);
+  deskRow(box,"报告变更",r.changed_files);
+  deskRow(box,"Git 版本",snap.head);
+  deskRow(box,"变更统计",snap.diff_stat);
+  deskRow(box,"文件版本 · SHA-256 前 12 位或跳过原因",Object.entries(snap.files).map(([k,v])=>k+"  "+(previous.files[k]&&previous.files[k]!==v?previous.files[k]+" → ":"")+v));
+  if(snap.truncated)deskNode(box,"small","快照只包含部分文件");
+}
+function deskTask(parent,t,opened,lookup){
+  const card=deskNode(parent,"details");
+  card.dataset.task=t.task_id;
+  card.open=opened;
+  const summary=deskNode(card,"summary");
+  summary.dataset.state=t.status;
+  deskNode(summary,"span",taskStates[t.status]||t.status||"未知");
+  summary.append(document.createTextNode(t.title||t.task||t.task_id));
+  deskRow(card,"编号",t.task_id);
+  deskRow(card,"目标",t.task);
+  deskRow(card,"计划",t.plan);
+  deskRow(card,"角色与模式",[t.role,modes[t.mode]?.[0]||t.mode,t.model].filter(Boolean).join(" · "));
+  deskRow(card,"工作目录",t.cwd||t.source);
+  deskRow(card,"范围",t.scope);
+  deskRow(card,"依赖",t.depends_on.map(id=>{const peer=lookup.get(id);return peer?(taskStates[peer.status]||peer.status)+" · "+peer.title+" · "+id:id}));
+  deskRow(card,"验收条件",t.criteria);
+  deskRow(card,"检查项",t.gates);
+  deskRow(card,"项目备注",t.project_notes);
+  if(t.spent_tokens!=null||t.budget_tokens!=null)deskRow(card,"Token 用量 / 预算",(t.spent_tokens??"未知")+" / "+(t.budget_tokens??"未设置"));
+  deskRow(card,"初始 Git 版本",t.baseline.head);
+  t.rounds.forEach((r,i)=>deskRound(card,r,i+1,i?t.rounds[i-1].snapshot:t.baseline));
+  t.audits.forEach((r,i)=>{deskNode(card,"strong","独立盲审");deskRound(card,r,i+1,t.baseline)});
+  for(const d of t.disputes){
+    const box=deskNode(card,"article");
+    deskRow(box,"争议",d.issue);deskRow(box,"依据",d.evidence);deskRow(box,"处理结果",d.resolution);
+  }
+  if(t.status==="running")deskRow(card,"暂停","使用上方运行任务的停止按钮。台账在协调者检查后更新。");
+  if(!/^[a-z0-9_-]{1,80}$/i.test(t.task_id))return;
+  const job=t.rounds.at(-1)?.job_id;
+  const validJob=/^run_[0-9]{8}_[0-9]{6}_[a-f0-9]{6}$/.test(job);
+  const copyAction=(label,phrase,target=card)=>{
+    const area=deskNode(target,"textarea");area.readOnly=true;area.value=phrase;area.setAttribute("aria-label",label);
+    const btn=deskNode(target,"button",label);btn.className="mini-btn";btn.type="button";
+    btn.onclick=async()=>{try{await navigator.clipboard.writeText(phrase);btn.textContent="已复制，发送后生效"}catch{area.select();btn.textContent="请手动复制"}};
+  };
+  if(t.status==="paused"&&validJob){
+    copyAction("复制继续授权语句","我授权继续当前对话中已暂停的任务 "+t.task_id+"，对应轮次 "+job+"。请核对范围和最新状态后继续，完成后重新验收。");
+  }else{
+    copyAction("复制检查语句","请检查当前对话的任务 "+t.task_id+" 并汇报状态、证据和下一步。未经我确认不要启动或恢复执行。");
+  }
+  const restore=deskNode(card,"details");
+  deskNode(restore,"summary","恢复版本到新目录");
+  const select=deskNode(restore,"select");select.setAttribute("aria-label","要恢复的版本");
+  select.add(new Option("初始版本","baseline"));
+  for(const r of t.rounds)if(/^run_[0-9]{8}_[0-9]{6}_[a-f0-9]{6}$/.test(r.job_id))select.add(new Option(r.job_id,r.job_id));
+  const action=deskNode(restore,"div");
+  const update=()=>{
+    action.replaceChildren();
+    copyAction("复制恢复授权语句","我授权通过 codex_restore 将当前对话任务 "+t.task_id+" 的 "+select.value+" 版本恢复到新目录。不要覆盖或合并原文件，请报告恢复路径及跳过的文件。",action);
+  };
+  select.addEventListener("change",update);update();
+}
+let deskSignature="",deskConversation;
+function renderDesk(data,conversation){
+  const signature=JSON.stringify([conversation,data]);
+  if(deskSignature===signature)return;
+  deskSignature=signature;
+  const metrics=document.getElementById("deskMetrics"),list=document.getElementById("deskTasks"),sample=document.getElementById("deskSample");
+  const keep=deskConversation===conversation?new Set([...list.querySelectorAll("details[data-task][open]")].map(el=>el.dataset.task)):new Set();
+  deskConversation=conversation;
+  list.replaceChildren();metrics.replaceChildren();
+  const tasks=data?.tasks||[];
+  sample.textContent=!conversation?"新对话暂无任务。":!data||data.state==="unavailable"?"暂时无法读取本机台账，请刷新。":"本对话暂无协调任务。";
+  if(!conversation||!tasks.length)return;
+  const count=fn=>tasks.filter(fn).length,approved=count(t=>t.status==="approved");
+  const first=count(t=>t.status==="approved"&&!t.revisions);
+  const decisions=count(t=>["approved","rejected","escalated","failed","superseded"].includes(t.status));
+  const timed=tasks.flatMap(t=>[...t.rounds,...t.audits]).filter(r=>r.elapsed_sec!=null);
+  const tokens=tasks.filter(t=>t.spent_tokens!=null);
+  const sum=(arr,k)=>arr.reduce((v,x)=>v+x[k],0);
+  for(const [label,value] of [
+    ["首轮通过",first+" / "+decisions],["已验收",approved+" / "+decisions],["有返工",count(t=>t.revisions>0||t.rounds.some(r=>r.verdict==="REVISE"))],
+    ["执行失败",count(t=>t.status==="failed")],["累计耗时",timed.length?sum(timed,"elapsed_sec").toFixed(1)+" s":"—"],
+    ["累计 Token",tokens.length?sum(tokens,"spent_tokens").toLocaleString():"—"]
+  ]){
+    const tile=deskNode(metrics,"div");deskNode(tile,"small",label);deskNode(tile,"strong",value);
+  }
+  sample.textContent=(data.limited?"最近 ":"共 ")+tasks.length+" 项 · 首轮通过指无返工验收，分母为已结束任务 · 含盲审耗时 "+timed.length+" 轮 · Token "+tokens.length+" 项。只统计有记录的样本。";
+  const lookup=new Map(tasks.map(t=>[t.task_id,t]));
+  for(const task of tasks)deskTask(list,task,keep.has(task.task_id),lookup);
+}
 const inlinePanel = false;
 let pinnedConversation;
 let stateRequest = 0;
@@ -2854,7 +3008,7 @@ async function runAction(name, extra = {}) {
   const result = await Tt.callServerTool({name, arguments:{...extra, conversation_id, scope}});
   if (conversation_id === selectedConversation() && scope === Pt) return result;
 }
-async function p1(e){if(!(!e||Pa.has(e))){Pa.add(e),Ar(),_t("\u6B63\u5728\u505C\u6B62 Codex \u4EFB\u52A1...");try{let r=await runAction("app_stop_run",{run_id:e});r?.structuredContent?.runs&&(R.runs=r.structuredContent.runs),_t(r?.structuredContent?.message||"停止请求失败",r?.structuredContent?.ok?"ok":"err")}catch(r){_t("\u505C\u6B62\u5931\u8D25: "+(r?.message||String(r)),"err")}finally{Pa.delete(e),Ar()}}}async function g1(e){if(cr===e){cr=null,Ar();return}if(cr=e,Ar(),!Na.has(e))try{let r=await runAction("app_get_run_detail",{run_id:e});r?.structuredContent?.ok&&r.structuredContent.run&&(Na.set(e,r.structuredContent.run),Ar())}catch{}}function Aa(){let e=!!R.enabled;S.root.classList.toggle("is-active",e),S.root.dataset.tier=e&&R.effort||"",S.controlsCard.classList.toggle("dimmed",!e),S.enabledToggle.checked=e,S.switchWrap.classList.toggle("on",e),S.switchLabel.textContent=e?"\u5DF2\u5F00\u542F":"\u5DF2\u5173\u95ED";let r=!!R.codex_status?.ok,i=R.quota?.plan_label||"ChatGPT",o=/^(pro|team|business|enterprise)/i.test(String(R.quota?.plan_type||""));if(r){let l=(R.codex_status.version||"").replace(/^codex-cli\s*/i,"").split("-")[0];S.authBadge.textContent=l?`${i} \u5DF2\u5C31\u7EEA \xB7 v${l}`:`${i} \u5DF2\u5C31\u7EEA`,S.authBadge.className=o?"badge pro":"badge ok"}else S.authBadge.textContent=R.codex_status?.login_status||"\u672A\u68C0\u6D4B\u5230 Codex",S.authBadge.className="badge warn";if(S.convBadge){let l=R.conversation_id||"";S.convBadge.textContent=l?`\u5BF9\u8BDD ${l.slice(0,8)}`:"\u65B0\u5BF9\u8BDD",S.convBadge.title=l?`\u5F53\u524D\u914D\u7F6E\u4EC5\u4F5C\u7528\u4E8E\u5BF9\u8BDD ${l}`:"\u5F53\u524D\u914D\u7F6E\u5C06\u4F5C\u7528\u4E8E\u65B0\u5EFA\u5BF9\u8BDD"}let t=Da();S.curModelName.textContent=t.displayName||R.model,S.curModelDesc.textContent=t.desc||R.model,t.tag?(S.curModelTag.textContent=t.tag,S.curModelTag.className=q_(t.tag),S.curModelTag.style.display=""):S.curModelTag.style.display="none";let n=(R.model_catalog||[]).length;S.modelHint.textContent=n?`\u5171 ${n} \u4E2A\u53EF\u7528\u6A21\u578B`:"\u70B9\u51FB\u5207\u6362\u6A21\u578B",f1(),d1();let a=R.service_tier||"default";for(let l of S.serviceTierCards)l.classList.toggle("active",l.dataset.stier===a);let s=R.sandbox||"workspace-write";for(let l of S.sandboxCards)l.classList.toggle("active",l.dataset.sb===s);S.wtRow.setAttribute("aria-pressed",R.worktree?"true":"false");let c=Ia(R.effort,t).label,u=a==="fast"?" \xB7 \u26A1\u6781\u901F":a==="flex"?" \xB7 \u7701\u989D":"";S.syncPill.textContent=e?`\u529B\u5DE5\u6A21\u5F0F: ${t.displayName||R.model} (${c}${u})`:"\u4EC5 Gemini 4 \u72EC\u7ACB\u6267\u884C",K_(),G_(),Ar()}async function W_(){try{if(!Tt.getHostCapabilities?.()?.updateModelContext)return;R.enabled?await Tt.updateModelContext({content:[{type:"text",text:`[Codex \u529B\u5DE5\u914D\u7F6E\u5DF2\u542F\u7528] \u672C\u8F6E\u6267\u884C\u59D4\u6D3E\u7ED9 ChatGPT/Codex\uFF1Amodel=${R.model}, effort=${R.effort}, service_tier=${R.service_tier||"default"}, sandbox=${R.sandbox}, worktree=${R.worktree}`}]}):await Tt.updateModelContext({content:[]})}catch{}}async function Or(e){if(!panelReady)return;stateRequest++;R={...R,...e};let r=Da();if(Array.isArray(r.efforts)&&r.efforts.length&&!r.efforts.includes(R.effort)&&(R.effort=c1(R.effort,r.efforts)),Aa(),ll){sl=!0;return}ll=!0,_t("\u6B63\u5728\u4FDD\u5B58...");try{do{sl=!1;let i={enabled:!!R.enabled,model:R.model,effort:R.effort,sandbox:R.sandbox,service_tier:R.service_tier||"default",worktree:!!R.worktree,conversation_id:selectedConversation(),scope:Pt},o=await Tt.callServerTool({name:"app_save_settings",arguments:i});if(o?.isError||o?.structuredContent?.conversation_id!==i.conversation_id)throw new Error("设置写入失败");!sl&&(R={...R,...o.structuredContent},Aa())}while(sl);await W_(),_t(R.enabled?`\u5DF2\u542F\u7528 ${R.model} \xB7 \u4E0B\u8F6E\u81EA\u52A8\u751F\u6548`:"\u5DF2\u5207\u56DE Gemini \u72EC\u7ACB\u6A21\u5F0F","ok")}catch(i){_t("\u4FDD\u5B58\u5931\u8D25: "+(i?.message||String(i)),"err")}finally{ll=!1}}
+async function p1(e){if(!(!e||Pa.has(e))){Pa.add(e),Ar(),_t("\u6B63\u5728\u505C\u6B62 Codex \u4EFB\u52A1...");try{let r=await runAction("app_stop_run",{run_id:e});r?.structuredContent?.runs&&(R.runs=r.structuredContent.runs),_t(r?.structuredContent?.message||"停止请求失败",r?.structuredContent?.ok?"ok":"err")}catch(r){_t("\u505C\u6B62\u5931\u8D25: "+(r?.message||String(r)),"err")}finally{Pa.delete(e),Ar()}}}async function g1(e){if(cr===e){cr=null,Ar();return}if(cr=e,Ar(),!Na.has(e))try{let r=await runAction("app_get_run_detail",{run_id:e});r?.structuredContent?.ok&&r.structuredContent.run&&(Na.set(e,r.structuredContent.run),Ar())}catch{}}function Aa(){renderMode();let e=!!R.enabled;S.root.classList.toggle("is-active",e),S.root.dataset.tier=e&&R.effort||"",S.controlsCard.classList.toggle("dimmed",!e),S.enabledToggle.checked=e,S.switchWrap.classList.toggle("on",e),S.switchLabel.textContent=e?"\u5DF2\u5F00\u542F":"\u5DF2\u5173\u95ED";let r=!!R.codex_status?.ok,i=R.quota?.plan_label||"ChatGPT",o=/^(pro|team|business|enterprise)/i.test(String(R.quota?.plan_type||""));if(r){let l=(R.codex_status.version||"").replace(/^codex-cli\s*/i,"").split("-")[0];S.authBadge.textContent=l?`${i} \u5DF2\u5C31\u7EEA \xB7 v${l}`:`${i} \u5DF2\u5C31\u7EEA`,S.authBadge.className=o?"badge pro":"badge ok"}else S.authBadge.textContent=R.codex_status?.login_status||"\u672A\u68C0\u6D4B\u5230 Codex",S.authBadge.className="badge warn";if(S.convBadge){let l=R.conversation_id||"";S.convBadge.textContent=l?`\u5BF9\u8BDD ${l.slice(0,8)}`:"\u65B0\u5BF9\u8BDD",S.convBadge.title=l?`\u5F53\u524D\u914D\u7F6E\u4EC5\u4F5C\u7528\u4E8E\u5BF9\u8BDD ${l}`:"\u5F53\u524D\u914D\u7F6E\u5C06\u4F5C\u7528\u4E8E\u65B0\u5EFA\u5BF9\u8BDD"}let t=Da();S.curModelName.textContent=t.displayName||R.model,S.curModelDesc.textContent=t.desc||R.model,t.tag?(S.curModelTag.textContent=t.tag,S.curModelTag.className=q_(t.tag),S.curModelTag.style.display=""):S.curModelTag.style.display="none";let n=(R.model_catalog||[]).length;S.modelHint.textContent=n?`\u5171 ${n} \u4E2A\u53EF\u7528\u6A21\u578B`:"\u70B9\u51FB\u5207\u6362\u6A21\u578B",f1(),d1();let a=R.service_tier||"default";for(let l of S.serviceTierCards)l.classList.toggle("active",l.dataset.stier===a);let s=R.sandbox||"workspace-write";for(let l of S.sandboxCards)l.classList.toggle("active",l.dataset.sb===s);S.wtRow.setAttribute("aria-pressed",R.worktree?"true":"false");let c=Ia(R.effort,t).label,u=a==="fast"?" \xB7 \u26A1\u6781\u901F":a==="flex"?" \xB7 \u7701\u989D":"";S.syncPill.textContent=e?`\u529B\u5DE5\u6A21\u5F0F: ${t.displayName||R.model} (${c}${u})`:"\u4EC5 Gemini 4 \u72EC\u7ACB\u6267\u884C",K_(),G_(),Ar()}async function W_(){try{if(!Tt.getHostCapabilities?.()?.updateModelContext)return;R.enabled?await Tt.updateModelContext({content:[{type:"text",text:`[Codex \u529B\u5DE5\u914D\u7F6E\u5DF2\u542F\u7528] \u672C\u8F6E\u6267\u884C\u59D4\u6D3E\u7ED9 ChatGPT/Codex\uFF1Amodel=${R.model}, effort=${R.effort}, service_tier=${R.service_tier||"default"}, sandbox=${R.sandbox}, worktree=${R.worktree}`}]}):await Tt.updateModelContext({content:[]})}catch{}}async function Or(e){if(!panelReady)return;stateRequest++;R={...R,...e};let r=Da();if(Array.isArray(r.efforts)&&r.efforts.length&&!r.efforts.includes(R.effort)&&(R.effort=c1(R.effort,r.efforts)),Aa(),ll){sl=!0;return}ll=!0,_t("\u6B63\u5728\u4FDD\u5B58...");try{do{sl=!1;let i={enabled:!!R.enabled,model:R.model,effort:R.effort,sandbox:R.sandbox,service_tier:R.service_tier||"default",worktree:!!R.worktree,mode:R.mode||"auto",conversation_id:selectedConversation(),scope:Pt},o=await Tt.callServerTool({name:"app_save_settings",arguments:i});if(o?.isError||o?.structuredContent?.conversation_id!==i.conversation_id)throw new Error("设置写入失败");!sl&&(R={...R,...o.structuredContent},Aa())}while(sl);await W_(),_t(R.enabled?`\u5DF2\u542F\u7528 ${R.model} \xB7 \u4E0B\u8F6E\u81EA\u52A8\u751F\u6548`:"\u5DF2\u5207\u56DE Gemini \u72EC\u7ACB\u6A21\u5F0F","ok")}catch(i){_t("\u4FDD\u5B58\u5931\u8D25: "+(i?.message||String(i)),"err")}finally{ll=!1}}
 async function Oa(refresh = false, silent = false) {
   if (ll || (inlinePanel && pinnedConversation === undefined)) return;
   const request = ++stateRequest, scope = Pt;
@@ -2869,6 +3023,7 @@ async function Oa(refresh = false, silent = false) {
     const changed = !panelReady || R.conversation_id !== next.conversation_id;
     if (changed) { cr=null; Na.clear(); Pn.clear(); }
     R = {...R,...next};
+    renderDesk(response?._meta?.coordination, next.conversation_id);
     panelReady = true;
     S.root.inert = false;
     Aa();

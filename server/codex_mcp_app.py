@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+import sqlite3
 import ctypes
 from datetime import datetime
 import glob
@@ -664,10 +666,14 @@ def _read_codex_default_service_tier() -> str:
     return "default"
 
 
+MODES = {"auto", "quick", "standard", "rigorous", "research", "parallel", "expert", "economy"}
+
+
 def _default_cfg_entry() -> dict[str, Any]:
     return {
         "enabled": False,
         "model": _read_codex_default_model(),
+        "mode": "auto",
         "effort": "medium",
         "sandbox": "workspace-write",
         "service_tier": _read_codex_default_service_tier(),
@@ -678,6 +684,8 @@ def _default_cfg_entry() -> dict[str, Any]:
 def _normalize_cfg_entry(raw: Any, fallback: dict[str, Any]) -> dict[str, Any]:
     base = dict(fallback)
     if isinstance(raw, dict):
+        if isinstance(raw.get("mode"), str) and raw["mode"] in MODES:
+            base["mode"] = raw["mode"]
         if isinstance(raw.get("enabled"), bool):
             base["enabled"] = raw["enabled"]
         model = str(raw.get("model") or "").strip()
@@ -715,6 +723,7 @@ def _load_settings_doc() -> dict[str, Any]:
                     doc["defaults"] = migrated
         except Exception:
             pass
+    doc["defaults"]["mode"] = "auto"
     if doc["defaults"]["sandbox"] == "danger-full-access":
         doc["defaults"]["sandbox"] = "workspace-write"
     return doc
@@ -1060,6 +1069,111 @@ def get_codex_settings(conversation_id: str | None = None) -> types.CallToolResu
     return _public_settings(st)
 
 
+def _ledger_task(t: dict[str, Any]) -> dict[str, Any]:
+    """Project only display fields. No raw diffs, command logs or worker payloads."""
+    def line(v: Any, limit: int = 1200) -> str:
+        return (v[:limit] + ("…" if len(v) > limit else "")) if isinstance(v, str) else ""
+
+    def lines(v: Any) -> list[str]:
+        if isinstance(v, str):
+            return [line(v)]
+        return [line(x) for x in v[:32] if isinstance(x, str)] if isinstance(v, list) else []
+
+    def number(v: Any) -> int | float | None:
+        return v if type(v) in (int, float) and 0 <= v < 1e15 else None
+
+    def obj(v: Any) -> dict:
+        return v if isinstance(v, dict) else {}
+
+    def objects(v: Any) -> list:
+        return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+    def version(v: Any) -> dict:
+        snap = obj(v)
+        git = obj(snap.get("git"))
+        return {
+            "head": line(git.get("head"), 12),
+            "diff_stat": line(git.get("diff_stat")),
+            "truncated": bool(snap.get("truncated")),
+            "files": {line(f.get("path"), 300): line(f.get("sha256"), 12) or line(f.get("skipped"))
+                      for f in objects(snap.get("artifacts"))[:32]},
+        }
+
+    item = {k: line(t.get(k)) for k in (
+        "task_id", "title", "task", "status", "plan", "mode", "role", "updated", "source", "cwd", "model"
+    )}
+    for k in ("scope", "criteria", "depends_on", "gates", "project_notes"):
+        item[k] = lines(t.get(k))
+    for k in ("budget_tokens", "spent_tokens", "revisions"):
+        item[k] = number(t.get(k))
+    item["disputes"] = [{k: lines(d.get(k)) for k in ("issue", "resolution", "evidence")}
+                        for d in objects(t.get("disputes"))[-16:]]
+    item["baseline"] = version(t.get("baseline"))
+    item["rounds"] = []
+    item["audits"] = []
+    usage = []
+    for audit, r in [(False, x) for x in objects(t.get("rounds"))] + [(True, x) for x in objects(t.get("audits"))]:
+
+        decision = obj(r.get("decision"))
+        result = obj(r.get("result"))
+        worker = obj(result.get("worker_result"))
+        stats = obj(result.get("stats"))
+        for key in ("input_tokens", "output_tokens"):
+            tokens = number(stats.get(key))
+            if tokens is not None:
+                usage.append(tokens)
+        item["audits" if audit else "rounds"].append({
+            "job_id": line(r.get("job_id")), "started": line(r.get("started")),
+            "finished": line(r.get("finished")), "status": line(result.get("status")),
+            "elapsed_sec": number(result.get("elapsed_sec")),
+            "summary": line(worker.get("summary")), "changed_files": lines(worker.get("changed_files")),
+            "verdict": line(decision.get("verdict")), "evidence": lines(decision.get("evidence")),
+            "feedback": line(decision.get("feedback")), "problem": line(r.get("problem")),
+            "continuation": line(obj(r.get("continuation")).get("feedback")),
+            "snapshot": version(r.get("snapshot")),
+        })
+    if item["spent_tokens"] is None and usage:
+        item["spent_tokens"] = sum(usage)
+    return item
+
+
+def _coordination(conv_id: str) -> dict[str, Any]:
+    # Independent of the run monitor's "all" switch. Never read other conversations into the app.
+    empty = {"tasks": []}
+    if not conv_id:
+        return {**empty, "state": "draft"}
+    path = _DATA_DIR / "manager" / "tasks.sqlite"
+    try:
+        if not path.is_file():
+            return {**empty, "state": "empty"}
+        if path.resolve() != _DATA_DIR.resolve() / "manager" / "tasks.sqlite":
+            return {**empty, "state": "unavailable"}
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            rows = db.execute("""
+                SELECT body FROM tasks
+                WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.conversation_id') END = ?
+                ORDER BY updated DESC, id DESC LIMIT 51
+            """, (conv_id,))
+            tasks = []
+            size = 0
+            limited = False
+            for (body,) in rows:
+                t = json.loads(body)
+                if not isinstance(t, dict) or t.get("conversation_id") != conv_id:
+                    continue
+                task = _ledger_task(t)
+                size += len(json.dumps(task, ensure_ascii=False).encode("utf-8"))
+                if len(tasks) >= 50 or size > 512_000:
+                    limited = True
+                    break
+                tasks.append(task)
+            return {"state": "ok", "tasks": tasks, "limited": limited}
+    except (sqlite3.Error, OSError, ValueError, RecursionError):
+        return {**empty, "state": "unavailable"}
+
+
 @mcp.tool(
     name="app_get_state",
     title="Fetch scoped panel state and live runs",
@@ -1079,6 +1193,7 @@ def app_get_state(
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=_summary_text(st))],
         structured_content=st,
+        _meta={"coordination": _coordination(st["conversation_id"])},
     )
 
 
@@ -1097,12 +1212,16 @@ def app_save_settings(
     worktree: bool = False,
     conversation_id: str | None = None,
     scope: str = "current",
+    mode: str | None = None,
 ) -> types.CallToolResult:
+    if mode is not None and mode not in MODES:
+        raise ValueError("未知协调模式")
     target_conv = _resolve_target_conv(conversation_id)
     _save_settings_for(
         target_conv,
         {
             "enabled": enabled,
+            "mode": mode,
             "model": model,
             "effort": effort,
             "sandbox": sandbox,

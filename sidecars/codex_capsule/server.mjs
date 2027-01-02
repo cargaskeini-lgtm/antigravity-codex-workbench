@@ -335,6 +335,7 @@ function readCodexDefaultServiceTier() {
 function defaultCfgEntry() {
   return {
     enabled: false,
+    mode: 'auto',
     model: readCodexDefaultModel(),
     effort: 'medium',
     sandbox: 'workspace-write',
@@ -346,6 +347,7 @@ function defaultCfgEntry() {
 function normalizeCfgEntry(raw, fallback) {
   const base = { ...fallback };
   if (raw && typeof raw === 'object') {
+    if (['auto','quick','standard','rigorous','research','parallel','expert','economy'].includes(raw.mode)) base.mode = raw.mode;
     if (typeof raw.enabled === 'boolean') base.enabled = raw.enabled;
     if (typeof raw.model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9./_:-]{0,127}$/.test(raw.model.trim())) base.model = raw.model.trim();
     const rawEff = typeof raw.effort === 'string' ? raw.effort.trim().toLowerCase() : '';
@@ -407,6 +409,7 @@ function saveSettingsFor(convId, patch) {
     sandbox: next.sandbox === 'danger-full-access' ? 'workspace-write' : next.sandbox,
     service_tier: next.service_tier || 'default',
     worktree: next.worktree,
+    mode: next.mode,
   };
   if (convId) {
     doc.conversations[convId] = next;

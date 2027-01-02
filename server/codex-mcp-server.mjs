@@ -15,7 +15,7 @@ import { managerTools, manage } from './manager.mjs';
 
 const SERVER_INFO = {
   name: 'local-codex-bridge',
-  version: '2.1.0',
+  version: '3.0.0',
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
@@ -26,7 +26,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 ]);
 
 const SERVER_INSTRUCTIONS = [
-  'For Codex delegation, use codex_assign, poll codex_inspect, and personally verify the deliverable before codex_decide. REVISE resumes the same thread automatically. Do not use legacy tools to bypass the manager or replace Gemini review.',
+  'For Codex delegation, use codex_assign, poll codex_inspect, and personally verify the deliverable before codex_decide. Require current review_id and PASS | method | observation per criterion for approval. Never bypass gates. REVISE resumes the original thread. For disputed results use codex_resolve. Do not use legacy tools to bypass the manager or replace Gemini review.',
   'Local Codex bridge exposing the locally installed and authenticated OpenAI Codex CLI.',
   'Use `codex_backend_dev` to delegate backend/server-side engineering (APIs, services, DB, refactoring, bug fixes).',
   'Use `codex_test` to write, execute, and diagnose automated tests (modes: run_and_report, write_tests, fix_and_verify).',

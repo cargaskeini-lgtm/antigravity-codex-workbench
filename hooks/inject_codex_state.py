@@ -269,6 +269,9 @@ def main() -> None:
         model = "default"
     if not re.fullmatch(r"[a-z0-9_-]{1,32}", str(effort)):
         effort = "medium"
+    mode = cfg.get("mode", "auto")
+    if mode not in ("auto","quick","standard","rigorous","research","parallel","expert","economy"):
+        mode = "auto"
     effort_zh = EFFORT_ZH_LABELS.get(effort, effort)
     sandbox = cfg.get("sandbox") or "workspace-write"
     if sandbox not in ("workspace-write","read-only","danger-full-access"):
@@ -286,14 +289,15 @@ def main() -> None:
 
     msg = (
         f"[Codex Orchestrator Active] 用户已在当前对话（`{conv_id if conv_id else 'current'}`）的「ChatGPT 力工调度」面板中开启 ChatGPT 执行模式（当前订阅：`{plan_label}`）。\n"
+        f"- 协作模式: {mode}。严谨、科研、专家模式需独立盲审。\n"
         f"- 选定模型: `{model}`\n"
         f"- 思考档位: `{effort}`（{effort_zh}）{tier_line}\n"
         f"- 沙箱模式: `{sandbox}`\n"
         f"- Git Worktree 隔离: `{'true' if worktree else 'false'}`\n"
         f"- 调度脚本: `{worker_script}`{long_run_hint}{quota_warn}\n"
         "执行规则：对于需要改代码、写文件、批量重构、生成脚本或繁重实现的实质性任务，"
-        "请遵循 `gemini-manager` Skill（无需先跑 `status` 或 `get_codex_settings`），由你（Gemini 4）先读代码拍板、按原子粒度拆分工单，"
-        "调用 codex_assign 并在每次经理工具调用中传同一完整 conversation_id，插件读取本对话设置。用 codex_inspect 跟进，亲自验收并通过 codex_decide 决定通过、返工或终止，最多返工三次。"
+        "请遵循 `gemini-manager` Skill，由你（Gemini）先核对原始需求和输入，拆分任务并列出验收标准。blind_required 时用 codex_blind_review 另开只读审查。"
+        "调用 codex_assign 并在每次经理工具调用中传同一完整 conversation_id，插件读取本对话设置。交付物写明相对文件名，优先给可执行的客观 checks。用 codex_inspect 获取 gates 与 review_id。遇 disputed 先核对证据，用 codex_resolve 裁决。独立实查后以逐条 PASS | 方法 | 结果 和最新 review_id 调用 codex_decide，未通过不得批准。"
         "若用户只是纯提问、闲聊、或要求打开/调整控制面板，则直接回复或调用 `show_codex_panel` 即可，无需强行派单。"
     )
 

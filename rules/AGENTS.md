@@ -9,4 +9,6 @@
 ## 控制面板与原生子代理
 
 用户要打开面板时，调用 local-codex_codex-panel 的 show_codex_panel，已知对话编号则传 conversation_id。使用最新回合的开关状态，Disabled 撤销此前的 Active，关闭后不得自动派单。用户本轮主动指定 Codex 才可用 explicit_request。每次经理工具调用都传同一个完整 conversation_id。仅在用户询问配置时调用 get_codex_settings。
-用户要求隔离试做、多个候选方案对比、原生子代理时用 delegate-to-codex 和 local-codex_codex-subagent 服务。默认只读，修改需授权。并行工作使用互斥范围或不同工作树。拒绝递归派单，无人值守队列和自动提权。每个方案均由 Gemini 核验，最多返工三次。经理模式与原生模式不能对同一任务重复启动。
+遵守面板协作模式。写明交付文件、授权删除清单及可检验标准。经理流程遇 disputed 时独立复现争议并调用 codex_resolve，允许 Codex 质疑错误意见。blind_required 时用 codex_blind_review 发起独立只读审查。所有 gates 清除后，Gemini 逐条实查，按原顺序填入「PASS | 实查方法 | 观察结果」和最新 review_id 才能批准。禁止以自检、盲审意见或退出码代替核实。
+
+并行工作分配互斥范围或独立工作树。经理流程用 depends_on 和 codex_dispatch 处理依赖，用 codex_compare 对同标准候选评分。用户指定原生子代理或自动清理的隔离试做时用 delegate-to-codex 和 local-codex_codex-subagent 服务。默认只读，修改需授权。拒绝递归派单、无人值守队列和自动提权。每个方案均由 Gemini 核验，最多返工三次。经理模式与原生模式不能对同一任务重复启动。

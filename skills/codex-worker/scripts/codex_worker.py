@@ -194,13 +194,31 @@ def _parse_iso_ts(raw: Any) -> float | None:
         return None
 
 
-def _sync_live_usage_from_rollout(session_id: str | None, cached_path: Path | None = None) -> tuple[Path | None, dict[str, Any] | None]:
-    """从 Codex 本地 rollout JSONL 增量同步当前会话真实的 Token 用量、缓存命中率与 tok/s。"""
+TOKEN_FIELDS = {
+    "input_tokens": "input_tokens",
+    "cached_tokens": "cached_input_tokens",
+    "output_tokens": "output_tokens",
+    "reasoning_tokens": "reasoning_output_tokens",
+}
+
+
+def _usage_counts(usage: Any) -> dict[str, int]:
+    if not isinstance(usage, dict):
+        return {}
+    return {key: usage[field] for key, field in TOKEN_FIELDS.items()
+            if type(usage.get(field)) is int and usage[field] >= 0}
+
+
+def _sync_live_usage_from_rollout(
+    session_id: str | None, cached_path: Path | None = None, *,
+    since: float | None = None, baseline: dict[str, int] | None = None,
+) -> tuple[Path | None, dict[str, Any] | None]:
+    """续跑只计本轮新增用量。保留启动前的累计基线，以免它滑出尾部读取窗口。"""
     if not session_id or len(session_id) < 8:
         return cached_path, None
     target = cached_path if (cached_path and cached_path.is_file()) else None
     if target is None:
-        sessions_dir = Path.home() / ".codex" / "sessions"
+        sessions_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
         if not sessions_dir.is_dir():
             return None, None
         try:
@@ -237,12 +255,21 @@ def _sync_live_usage_from_rollout(session_id: str | None, cached_path: Path | No
         otype = obj.get("type")
         payload = obj.get("payload")
         ptype = payload.get("type") if isinstance(payload, dict) else None
+        if since is not None and (ts is None or ts < since):
+            if ts is not None and otype == "event_msg" and ptype == "token_count" and baseline is not None:
+                info = payload.get("info")
+                if isinstance(info, dict):
+                    prior = _usage_counts(info.get("total_token_usage"))
+                    if prior:
+                        baseline.clear()
+                        baseline.update(prior)
+            continue
         if otype == "event_msg" and ptype == "task_started":
             req_start = ts
         elif otype == "response_item" and ptype == "custom_tool_call_output":
             req_start = ts
         elif otype == "token_usage_record" and isinstance(payload, dict):
-            out_tok = int((payload.get("usage") or {}).get("output_tokens") or 0)
+            out_tok = _usage_counts(payload.get("usage")).get("output_tokens", 0)
             if ts is not None and req_start is not None and out_tok > 0:
                 dt = ts - req_start
                 if 0.15 <= dt <= 300.0:
@@ -256,20 +283,21 @@ def _sync_live_usage_from_rollout(session_id: str | None, cached_path: Path | No
     if not last_info:
         return target, None
 
-    tu = last_info.get("total_token_usage") or {}
-    lu = last_info.get("last_token_usage") or {}
-    t_in = int(tu.get("input_tokens") or 0)
-    t_cached = int(tu.get("cached_input_tokens") or 0)
-    t_out = int(tu.get("output_tokens") or 0)
-    t_reason = int(tu.get("reasoning_output_tokens") or 0)
-    l_in = int(lu.get("input_tokens") or 0)
-    l_cached = int(lu.get("cached_input_tokens") or 0)
-    ctx_win = int(last_info.get("model_context_window") or 0)
+    counts = _usage_counts(last_info.get("total_token_usage"))
+    if since is not None:
+        # A lone cumulative total cannot be attributed to a resumed turn.
+        counts = {k: n - baseline[k] for k, n in counts.items()
+                  if baseline and k in baseline and n >= baseline[k]}
+    lu = _usage_counts(last_info.get("last_token_usage"))
+    t_in = counts.get("input_tokens", 0)
+    t_cached = counts.get("cached_tokens", 0)
+    l_in = lu.get("input_tokens", 0)
+    l_cached = lu.get("cached_tokens", 0)
+    ctx_win = last_info.get("model_context_window")
+    if type(ctx_win) is not int:
+        ctx_win = 0
     return target, {
-        "input_tokens": t_in,
-        "cached_tokens": t_cached,
-        "output_tokens": t_out,
-        "reasoning_tokens": t_reason,
+        **counts,
         "tok_per_sec": last_speed,
         "cache_hit_rate": round((l_cached / l_in) * 100.0, 1) if l_in > 0 else (round((t_cached / t_in) * 100.0, 1) if t_in > 0 else None),
         "context_percent": round((l_in / ctx_win) * 100.0, 1) if ctx_win > 0 and l_in > 0 else None,
@@ -332,7 +360,11 @@ class RunTracker:
         self._last_flush = 0.0
         self._last_rollout_sync = 0.0
         self._rollout_path: Path | None = None
+        self._rollout_baseline: dict[str, int] = {}
+        self._turn_usage: dict[str, int] = {}
+        self._metrics_lock = threading.Lock()
         self._item_index: dict[str, int] = {}
+        self.command_checks = []
         self.last_agent_text: str = ""
         self.child_pid: int | None = None
 
@@ -365,6 +397,7 @@ class RunTracker:
                 "cached_tokens": 0,
                 "output_tokens": 0,
                 "reasoning_tokens": 0,
+                "usage_source": "unavailable",
                 "tok_per_sec": None,
                 "cache_hit_rate": None,
                 "context_percent": None,
@@ -391,19 +424,36 @@ class RunTracker:
         return time.strftime("%H:%M:%S")
 
     def sync_rollout_metrics(self, *, force: bool = False) -> None:
+        # Both the watchdog and the stdout reader update this tracker.
+        with self._metrics_lock:
+            self._update_metrics(force)
+
+    def _update_metrics(self, force: bool) -> None:
         now = time.monotonic()
         if not force and (now - self._last_rollout_sync) < 2.5:
             return
         self._last_rollout_sync = now
-        self._rollout_path, live = _sync_live_usage_from_rollout(self.state.get("session_id"), self._rollout_path)
+        resumed = self.state["is_resume"]
+        self._rollout_path, live = _sync_live_usage_from_rollout(
+            self.state.get("session_id"), self._rollout_path,
+            since=self.started_epoch if resumed else None, baseline=self._rollout_baseline,
+        )
+        st = self.state["stats"]
         if live:
-            st = self.state["stats"]
-            for k in ("input_tokens", "cached_tokens", "output_tokens", "reasoning_tokens"):
-                if live.get(k, 0) > st.get(k, 0):
+            for k in TOKEN_FIELDS:
+                if k in live and k not in self._turn_usage:
                     st[k] = live[k]
+            if "input_tokens" in live and "output_tokens" in live:
+                st["usage_source"] = "rollout_delta" if resumed else "rollout"
             for k in ("tok_per_sec", "cache_hit_rate", "context_percent"):
                 if live.get(k) is not None:
                     st[k] = live[k]
+        # Terminal CLI counters take precedence even when zero, including on
+        # the forced sync in finish() and any late watchdog refresh.
+        if self._turn_usage:
+            st.update(self._turn_usage)
+            st["usage_source"] = ("turn.completed" if "input_tokens" in self._turn_usage
+                                  and "output_tokens" in self._turn_usage else "partial")
 
     def add_event(
         self,
@@ -502,7 +552,8 @@ class RunTracker:
                 return
 
             if itype == "command_execution":
-                cmd_display = _clean_command_display(str(item.get("command") or ""))
+                raw_command = str(item.get("command") or "")
+                cmd_display = _clean_command_display(raw_command)
                 exit_code = item.get("exit_code")
                 out = _clean_ansi(str(item.get("aggregated_output") or ""))
                 if not done:
@@ -510,6 +561,9 @@ class RunTracker:
                     self.state["current_detail"] = cmd_display
                     self.add_event("command", f"运行命令: {cmd_display}", "", status="running", item_id=item_id)
                 else:
+                    if os.environ.get("LOCAL_CODEX_RUN_ID"):
+                        self.command_checks.append({"command": raw_command, "exit_code": exit_code})
+                        self.command_checks = self.command_checks[-100:]
                     self.state["stats"]["commands"] += 1
                     self.state["stats"]["steps"] += 1
                     ok = exit_code in (0, None)
@@ -595,13 +649,7 @@ class RunTracker:
                 return
 
         if etype == "turn.completed":
-            usage = evt.get("usage")
-            if isinstance(usage, dict):
-                st = self.state["stats"]
-                st["input_tokens"] = max(st["input_tokens"], int(usage.get("input_tokens") or 0))
-                st["cached_tokens"] = max(st["cached_tokens"], int(usage.get("cached_input_tokens") or 0))
-                st["output_tokens"] = max(st["output_tokens"], int(usage.get("output_tokens") or 0))
-                st["reasoning_tokens"] = max(st["reasoning_tokens"], int(usage.get("reasoning_output_tokens") or 0))
+            self._turn_usage = _usage_counts(evt.get("usage"))
             self.sync_rollout_metrics(force=True)
             self.state["phase"] = "等待验收"
             self.state["current_detail"] = "Codex 已完成本轮执行"
@@ -1229,6 +1277,7 @@ def _execute_codex(
             "sandbox": args.sandbox,
             "structured_output": is_json,
             "worker_result": worker_output,
+            "command_checks": tracker.command_checks,
             "stats": tracker.state["stats"],
         }
         if is_rate_limited:
